@@ -18,12 +18,18 @@ CI 三 workflow 全绿、PyPI 0.10.0 上线（uvx 真装验证通过）、Releas
 元数据行、预算自适应（小窗口模型）、/cost 计价、--import-openclaw 真实样例。
 **近期发布线**：v0.8.2（稳定性）→ v0.9.0（可写子代理 + worktree 并行 + diff 着色）→
 **v0.10.0（模型元数据 + OpenClaw 迁移，已上线）**。radar 八维中七维 9.0+。
+**2026-12-19 真机反馈批次（本地攒批，未发版）**：① 大上下文下首字空档无提示像假死
+→ 新增「等待模型响应… X.Xs」计时转圈（loop.wait_begin/wait_end，首字到达即撤）；
+② 静默思考收尾叠印字「思思考考 / 8 字字」→ 转圈行/摘要行不再用 \x1b[K，改按
+上一帧 display_width 补空格擦尾；③ 空闲拖窗口后输入框以下被裁、晃鼠标不恢复 →
+读键等待带 250ms 超时，超时做几何心跳（重设滚动区+重绘状态栏+按新宽度重画输入框）；
+测试 543 → 554。待真机复验。
 
 ## 仓库与运行
 
 - 本地：`F:\AIWork\CursorAgent的任务编排\mini-agent`（**目录名未改**，内容与远端均已是 agmind；要不要连目录一起改名待用户定）
 - 远程：github.com/Sogrey/agmind（main 稳定 + dev 工作分支，tag 至 v0.10.0；旧 MiniAgent 地址 301 保留）
-- 质量基线：543 离线用例全绿；CI（GitHub Actions）main/dev 双绿
+- 质量基线：554 离线用例全绿；CI（GitHub Actions）main/dev 双绿
 - 语言：Python 3.10+，**零第三方依赖**（运行不需要，开发建议有 ruff、可选 mypy）
 - 跑测试：`python -X utf8 -m unittest discover -s tests`（Windows 下加 -X utf8 防编码抖动）
 - 跑起来：`python -m agmind -C <工作区>`；首次配置 `python -m agmind --init`
@@ -159,6 +165,20 @@ CI 三 workflow 全绿、PyPI 0.10.0 上线（uvx 真装验证通过）、Releas
   定义之前——直跑该文件时其后两组用例（状态栏 / 编辑器钩子）整体漏跑且零提示
   （unittest discover 不受影响，CI 一直是绿的才没暴露）；已移回文件末尾。
   教训：往测试文件里插代码别顺手落在 if __name__ 块旁边，插完直跑一次全文件核对用例数
+- **\x1b[K 不清 CJK 宽字符（2026-12-19 真机）**：思考收尾后出现「✻ 思思考考
+  2.2s · 8 字字」——画面上每个双宽字都像叠了两遍，用户直觉是「清理行没清干净」。
+  `\r` + `\x1b[K` 原地重写时，VS Code/xterm.js 对宽字符的行尾擦除只认半边（EL 的
+  宽字符语义各家不一致），上一帧残字与新帧叠在一起。规矩：**凡是要原地重写的行
+  （转圈帧、思考摘要），一律 `\r` + 新内容 + 按上一帧 display_width 补空格擦尾，
+  不用 EL**（tui.Console._spin_frame/_spin_end）；另：思考正文里的裸 `\r` 会退回
+  行首盖字，流式写出前先剔（reasoning 的 verbose 路径）
+- **空闲时没有几何心跳（2026-12-19 真机）**：拖窗口改高度后，输入框以下（驻底状态栏
+  所在行）被裁掉，晃鼠标不恢复，只有回车（submit→重绘）才恢复——因为空闲等按键时
+  没有任何代码去看终端尺寸，且 conhost/VS Code 终端不会给 Python 送 SIGWINCH。
+  修法：读键等待带 250ms 超时（Windows 用 WaitForSingleObject，POSIX 用 select），
+  超时即 `editor._on_idle_tick` 比对 (rows, cols)；变了就 relayout + resize_hook
+  （cli 重设滚动区并重绘状态栏）+ redraw。别把 resize 处理只挂在 spinner 心跳上——
+  那只在模型回合里活着，用户空闲敲键盘时恰恰最需要
 - **git worktree 三坑（v0.9.0 开发实测）**：① 并发 `git worktree add` 会争 admin
   目录锁——建副本必须串行（并行段只跑子代理循环）；② Windows autocrlf 下工作区
   CRLF 与 `git show HEAD:` 取出的 LF 字节必不相等，冲突判定若拿原始字节比对会全线
@@ -176,6 +196,10 @@ CI 三 workflow 全绿、PyPI 0.10.0 上线（uvx 真装验证通过）、Releas
   缩放自愈（至今未回报）；② v0.9.0 task(parallel) + merge_worktree + 彩色 diff；
   ③ v0.10.0：/model status 元数据溯源、小窗口模型预算自适应、/cost 计价、
   --import-openclaw 有真实 openclaw.json 的话跑一次对照字段口径
+- **2026-12-19 真机反馈批次（本地已攒，待复验后再随下版走）**：① 首字空档的
+  「等待模型响应… X.Xs」；② 静默思考摘要行不再叠印（/think off 下连发几轮看
+  「✻ 思考」行）；③ 空闲拖窗口改高度/宽度后，输入框与驻底状态栏在 0.25s 内自愈
+  （不用敲回车）
 - **OpenClaw 导入实现口径待校验**：按官方公开文档构造 fixture，尚未见过真实
   openclaw.json；真机迁移后如遇字段不符，以报告提示为准修 openclaw.py
 - **PyPI 三包现状**：agmind（正统，0.10.0+）、codemist（v0.7.0 历史发行保留不再
