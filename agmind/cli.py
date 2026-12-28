@@ -1346,7 +1346,18 @@ def _repl(cfg: Config, args, resume: str | None) -> tuple[int | None, str | None
         if "\x1b[2J" in text:
             console.status_bar_touch()
 
+    def _refresh_status() -> None:
+        # 固定底部状态栏（v0.6.12）：模式提示 + 工作区路径固定在窗口最后一行，
+        # 对话与思考计时都显示在它上方；每轮刷新顺带处理终端尺寸变化
+        console.status_bar(
+            f"{mode_text(cfg)} · 回车发送 · Ctrl+回车换行 · Tab 补全 · Ctrl-D 退出",
+            str(cfg.workspace),
+        )
+
     editor.write_hook = _on_editor_write
+    # 空闲 resize（真机 2026-12-19）：拖窗口后输入框以下被裁、晃鼠标不恢复，
+    # 只有回车才恢复——editor 的空闲心跳发现尺寸变化后调这里重设滚动区并重绘状态栏
+    editor.resize_hook = _refresh_status
 
     # 退出时恢复全屏滚动区（状态栏用的 DECSTBM）；atexit 兜住所有 return 路径
     import atexit
@@ -1354,12 +1365,7 @@ def _repl(cfg: Config, args, resume: str | None) -> tuple[int | None, str | None
     atexit.register(console.status_bar_off)
 
     while True:
-        # 固定底部状态栏（v0.6.12）：模式提示 + 工作区路径固定在窗口最后一行，
-        # 对话与思考计时都显示在它上方；每轮刷新顺带处理终端尺寸变化
-        console.status_bar(
-            f"{mode_text(cfg)} · 回车发送 · Ctrl+回车换行 · Tab 补全 · Ctrl-D 退出",
-            str(cfg.workspace),
-        )
+        _refresh_status()
         try:
             line = editor.read()
         except KeyboardInterrupt:

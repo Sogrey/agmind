@@ -14,11 +14,13 @@ from __future__ import annotations
 
 import os
 import sys
+import time
 from collections import deque
 
 from . import theme
 
 HINT_PREFIX = "  "
+IDLE_POLL_MS = 250  # 空闲轮询间隔：终端尺寸变化在 0.25s 内被发现并重排
 
 
 class Completer:
@@ -92,11 +94,35 @@ class _WindowsKeyReader:
             if record.Event.bKeyDown:
                 self._pending.append(record.Event)
 
-    def next_event(self):
-        """阻塞取下一个按键按下事件。"""
+    def next_event(self, timeout_ms: int | None = None):
+        """取下一个按键按下事件。
+
+        timeout_ms 给定时带超时：超时返回 None（没有按键），让调用方做空闲心跳
+        （终端尺寸变化→立即重排）。不给则无限阻塞，保持老行为。
+        """
         while not self._pending:
+            if timeout_ms is not None:
+                if not self._wait_input(timeout_ms):
+                    return None  # 超时：这段时间没有输入事件
+                self._fill()
+                continue
             self._fill()
         return self._pending.popleft()
+
+    def _wait_input(self, timeout_ms: int) -> bool:
+        """带超时等"输入事件可读"（WAIT_OBJECT_0 为真）。
+
+        ReadConsoleInputW 是无限阻塞的，拖动窗口后只有按键/回车才会触发重绘
+        （真机 2026-12-19：空闲 resize 后输入框以下被裁掉、晃鼠标不恢复）；
+        轮询必须有个带超时的等待口子。
+        """
+        try:
+            fn = self._kernel32.WaitForSingleObject
+            fn.argtypes = [self._ctypes.c_void_p, self._ctypes.c_uint32]
+            fn.restype = self._ctypes.c_uint32
+            return fn(self._ctypes.c_void_p(self._handle), int(timeout_ms)) == 0
+        except Exception:  # noqa: BLE001 - 等不到控制台就退回阻塞读
+            return True
 
 
 class _State:
@@ -125,6 +151,15 @@ class _State:
         self.cursor_row = 0
         # 上一帧渲染高度（redraw/erase 有界擦除用，绝不波及下方状态栏）
         self.last_height = 0
+        # 本帧几何快照：空闲心跳比对用（行数, 列数）；变了就重排（真机 2026-12-19）
+        self.geom = (theme.terminal_height(), self.cols)
+
+    def relayout(self, cols: int, rows: int | None = None) -> None:
+        """终端尺寸变化后重算框宽/折行宽度，并更新几何快照。"""
+        self.cols = max(30, cols)
+        self.box_w = max(24, min(self.cols - 2, 108))
+        self.text_w = max(8, self.box_w - 8)
+        self.geom = (rows if rows is not None else theme.terminal_height(), self.cols)
 
     # ---------- 文本布局 ----------
 
@@ -429,6 +464,8 @@ class LineEditor:
         # 输出钩子（可选）：固定状态栏模式下，editor 的 \x1b[J / \x1b[2J 会擦掉底部
         # 状态栏，cli 挂钩子在每次写入后按需重绘
         self.write_hook = None
+        # 终端尺寸变化钓子（可选）：cli 挂钩子在窗口 resize 后重设滚动区/状态栏
+        self.resize_hook = None
         # 上一轮没有任何新输出（如空回车）时置 True：跳过分隔换行，输入框原地重绘，
         # 否则每按一次回车框就下移一行、逐步覆盖下方内容（真机 2026-12-16）
         self.skip_leading_newline = False
@@ -516,6 +553,11 @@ class LineEditor:
         import msvcrt
 
         while True:
+            # 空闲轮询（真机 2026-12-19）：msvcrt 路径无法带超时等键，
+            # 用 kbhit 非阻塞查，没键就做几何心跳
+            while not msvcrt.kbhit():
+                self._on_idle_tick(state)
+                time.sleep(IDLE_POLL_MS / 1000)
             key = self._windows_key(msvcrt)
             if key is None:
                 continue
@@ -542,7 +584,11 @@ class LineEditor:
 
     def _loop_windows_events(self, state: _State, reader) -> tuple[str, str]:
         while True:
-            key = self._translate_key_event(reader)
+            event = reader.next_event(IDLE_POLL_MS)
+            if event is None:  # 超时：空闲心跳，只看几何变化
+                self._on_idle_tick(state)
+                continue
+            key = self._translate_event(event, reader)
             if key is None:
                 continue
             result = state.handle(*key)
@@ -550,7 +596,10 @@ class LineEditor:
                 return result
             reader_pending = len(reader._pending) if hasattr(reader, "_pending") else 0
             while reader_pending:
-                key = self._translate_key_event(reader)
+                event = reader.next_event(0)
+                if event is None:
+                    break
+                key = self._translate_event(event, reader)
                 reader_pending -= 1
                 if key is None:
                     continue
@@ -559,10 +608,31 @@ class LineEditor:
                     return result
             state.redraw()
 
+    def _on_idle_tick(self, state: _State) -> None:
+        """空闲心跳：终端尺寸变了就立即重排，不等按键。
+
+        真机 2026-12-19：拖动窗口高度后，输入框以下（驻底状态栏所在行）被裁掉，
+        晃鼠标也不恢复，只有回车（submit→重绘）才恢复——因为空闲时没有任何
+        心跳去发现几何变化；conhost/VS Code 终端也不给 SIGWINCH，只能靠读键
+        等待的超时口子轮询。重排顺序：先让 cli 重设滚动区（DECSTBM 行数变了）
+        并重绘状态栏，再把输入框按新宽度重画。
+        """
+        rows = theme.terminal_height()
+        cols = theme.terminal_width(cap=200)
+        if (rows, cols) == state.geom:
+            return
+        state.relayout(cols, rows)
+        if self.resize_hook is not None:
+            self.resize_hook()
+        state.redraw()
+
     @staticmethod
     def _translate_key_event(reader) -> tuple[str, str] | None:
         """把一个原始键事件翻译成 (kind, data)。事件回车/修饰键状态判断换行。"""
-        event = reader.next_event()
+        return LineEditor._translate_event(reader.next_event(), reader)
+
+    @staticmethod
+    def _translate_event(event, reader) -> tuple[str, str] | None:
         ctrl = bool(event.dwControlKeyState & _WindowsKeyReader.CTRL)
         shift = bool(event.dwControlKeyState & _WindowsKeyReader.SHIFT)
         vk = event.wVirtualKeyCode
@@ -656,6 +726,10 @@ class LineEditor:
             attrs[0] &= ~termios.ICRNL
             termios.tcsetattr(fd, termios.TCSADRAIN, attrs)
             while True:
+                ready = select.select([fd], [], [], IDLE_POLL_MS / 1000)
+                if not ready[0]:  # 超时：空闲心跳，只看几何变化
+                    self._on_idle_tick(state)
+                    continue
                 kind, data = self._posix_key(fd, select, os)
                 result = state.handle(kind, data)
                 if result:
