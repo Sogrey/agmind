@@ -729,6 +729,83 @@ class KeyMappingTests(unittest.TestCase):
             translate(FakeReader([FakeEvent(0x41, "a", 0)])), ("text", "a")
         )
 
+    def test_paste_enter_inserts_newline_when_more_input_pending(self):
+        """粘贴里的回车不当发送（真机 2026-12-28：多行 JSON 粘到第一个换行就截断提交）。
+
+        多行粘贴是整批进控制台缓冲的：回车后面还排着按键 = 粘贴体，当换行；
+        单次敲击回车（队列空）才是发送。
+        """
+        editor_mod = sys.modules["agmind.editor"]
+
+        class FakeEvent2:
+            def __init__(self, vk, ch, state):
+                self.wVirtualKeyCode = vk
+                self.uChar = ch
+                self.dwControlKeyState = state
+
+        class FakeReader2:
+            def __init__(self, events, pending):
+                self.events = list(events)
+                self.has_pending_key = lambda: pending
+
+            def next_event(self):
+                return self.events.pop(0)
+
+        translate = editor_mod.LineEditor._translate_key_event
+        enter = FakeEvent2(0x0D, "\r", 0)
+        self.assertEqual(
+            translate(FakeReader2([enter], pending=True)), ("newline", "")
+        )
+        self.assertEqual(
+            translate(FakeReader2([enter], pending=False)), ("enter", "")
+        )
+
+    def test_posix_bracketed_paste_markers_and_crlf_fusion(self):
+        """POSIX：粘贴包裹标记识别；粘贴体里 \r\n 合并成一次换行，孤立 \r 仍是发送。"""
+        editor_mod = sys.modules["agmind.editor"]
+
+        class FakeSelect:
+            def __init__(self, ready):
+                self.ready = list(ready)
+
+            def select(self, r, w, e, t=None):
+                return ([r[0]], [], []) if self.ready and self.ready.pop(0) else ([], [], [])
+
+        class FakeOs:
+            def read(self, fd, n):
+                return self.payload.pop(0)
+
+        key = editor_mod.LineEditor._posix_key
+
+        def os_with(*payload):
+            fake = FakeOs()
+            fake.payload = list(payload)
+            return fake
+
+        self.assertEqual(
+            key(0, FakeSelect([True] * 5), os_with(b"\x1b", b"[", b"2", b"0", b"0", b"~")),
+            ("paste_start", ""),
+        )
+        self.assertEqual(
+            key(0, FakeSelect([True] * 5), os_with(b"\x1b", b"[", b"2", b"0", b"1", b"~")),
+            ("paste_end", ""),
+        )
+        # 方向键等既有转义序列不受前缀感知改造影响
+        self.assertEqual(
+            key(0, FakeSelect([True, True]), os_with(b"\x1b", b"[", b"A")), ("up", "")
+        )
+        # 不认识的序列照旧降级为 esc，多余字节不吃
+        self.assertEqual(
+            key(0, FakeSelect([True]), os_with(b"\x1b", b"x")), ("esc", "")
+        )
+        # 粘贴体里的 \r\n 一次换行；孤立 \r（真实回车）仍是发送
+        self.assertEqual(
+            key(0, FakeSelect([True]), os_with(b"\r", b"\n"), pasting=True), ("newline", "")
+        )
+        self.assertEqual(
+            key(0, FakeSelect([]), os_with(b"\r"), pasting=True), ("enter", "")
+        )
+
 
 def make_state(text: str = "") -> editor._State:
     write = lambda _: None  # noqa: E731 - 测试不关心转义序列
