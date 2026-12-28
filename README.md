@@ -8,10 +8,10 @@ Python 3.10+ · 标准库实现 · 任意 OpenAI 兼容端点 · 自绘终端 TU
 
 [English](README.en.md) | [简体中文](README.md)
 
-[![version](https://img.shields.io/badge/version-0.10.0-olive.svg)](#更新日志)
+[![version](https://img.shields.io/badge/version-0.10.1-olive.svg)](#更新日志)
 [![python](https://img.shields.io/badge/python-3.10%2B-blue.svg)](pyproject.toml)
 [![deps](https://img.shields.io/badge/dependencies-0-green.svg)](pyproject.toml)
-[![tests](https://img.shields.io/badge/tests-543%20passing-brightgreen.svg)](#测试)
+[![tests](https://img.shields.io/badge/tests-556%20passing-brightgreen.svg)](#测试)
 
 </div>
 
@@ -343,12 +343,13 @@ description: 部署到指定环境
 python -m unittest discover -s tests -v
 ```
 
-509 个用例全部离线运行（内核含策略与项目级权限/工具/压缩/记忆/钩子与默认钩子/类型检查钩子
+556 个用例全部离线运行（内核含策略与项目级权限/工具/压缩/记忆/钩子与默认钩子/类型检查钩子
 /自动审查门禁/子代理四角色与审查者隔离/worktree 并行编排、合并冲突与沙箱边界专项/diff 着色视图专项，
 Skills 与 /skill/MCP 全能力（含 /mcp 命令）/Plugins 五积木，
 评测含轨迹归档与回放，一期含文件命令/会话管理/WebFetch，界面含输入框重绘无漂移、软折行与滚动、
 模型化终端验证、Markdown 排版、语法高亮、命令补全（模糊匹配 + 自动弹菜单）、思考状态、工具树形合并、回车/换行键码翻译、
-提示行左右布局与中间省略），
+首字等待计时、宽字符安全擦行、空闲 resize 自愈、粘贴多行不截断、
+提示行左右布局与中间省略）, 
 不需要 API Key。非 TTY 环境（管道、CI）自动退回
 `input()`，`--no-color` 或 `NO_COLOR` 可关闭全部颜色。
 
@@ -383,6 +384,28 @@ agmind/
 ```
 
 ## 更新日志
+
+### 0.10.1（2026-12-29 · 真机反馈四处修复：看得见的等待、干净的重写、resize 自愈、粘贴不截断）
+
+- **首字等待可见**：请求发出到首个 token 到达原先屏幕全空、光标不动，大上下文
+  （数十万 token）下延迟可达分钟级、看着像假死——现在原地显示
+  「⠋ 等待模型响应… X.Xs」计时，首个正文/思考增量到达即让位；快响应 0.2s 内
+  连一帧都不出（首帧延迟，不闪）
+- **叠印字根治**：「✻ 思思考考 2.2s · 8 字字」的根因是宽字符下行尾擦除（EL）
+  在部分终端只认半边，上一帧残字与新帧叠在一起——转圈帧与思考摘要行改为
+  回行首写新内容、按上一帧显示宽度补空格擦尾，不再依赖终端对宽字符的擦除语义；
+  思考正文里的裸 \r 也会退回行首盖字，输出前剔除
+- **空闲 resize 自愈**：拖动终端窗口改高度后，输入框以下（驻底状态栏所在行）
+  被裁掉、移鼠标不恢复、只有回车才恢复——现在读键等待带 250ms 超时，超时做
+  几何心跳：尺寸变了重设滚动区、重绘状态栏、按新宽度重画输入框；状态栏排版
+  改取当前终端列数（不再是启动快照）。POSIX 与 msvcrt 兜底路径同步覆盖
+- **粘贴多行不截断**：多行内容（JSON 报文/日志/代码）粘贴时第一个换行曾被
+  当成回车自动提交、消息截断——Windows 探队「回车后是否还排着按键」（粘贴是
+  整批进缓冲的，单次敲击队列必空，只认按键、无视鼠标），POSIX 启用括号粘贴
+  模式（bracketed paste），粘贴体内的回车一律当换行；已知取舍：Windows 下
+  粘贴末尾自带换行会立即提交（内容完整）
+- 测试 543 → 556（首字等待 6 例 + 宽字符擦行 2 + 空闲重排 3 + 粘贴两态与括号粘贴标记 2）；
+  本版全部为真机反馈驱动，四项已在 VS Code 终端上复验通过
 
 ### 0.10.0（2026-12-18 · 模型元数据：预算自适应 + /cost 计价 + status 溯源）
 

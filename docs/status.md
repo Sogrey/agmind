@@ -1,7 +1,7 @@
 # agmind 开发状态
 
-> 基准版本：**v0.10.0（开发完成待发版）**（2026-12-18，模型元数据 + OpenClaw 一键迁移）
-> 代码规模：实现 ~10,600 行 + 测试 ~7,200 行 + 评测/工具 ~1,000 行 / 32 题任务，零第三方依赖，543 个离线用例全绿
+> 基准版本：**v0.10.1 已发布**（2026-12-29，真机反馈修复四项：首字等待计时 / 宽字符安全擦行 / 空闲 resize 自愈 / 粘贴不截断）
+> 代码规模：实现 ~10,700 行 + 测试 ~7,300 行 + 评测/工具 ~1,000 行 / 32 题任务，零第三方依赖，556 个离线用例全绿
 > 本文记录"现在在哪"，当前执行流程见 [architecture.md](architecture.md)，
 > 下一步去哪见 [roadmap.md](roadmap.md)，能力短板基准见 [radar.md](radar.md)。
 
@@ -19,6 +19,7 @@
 > （MCP stdio + HTTP + 资源/提示词、Plugins）→ v0.5.4 质量基建 +0.5 → v0.6.0 验证回路 8.5 → 9.0
 > （类型检查钩子 + auto-review 门禁）→ v0.6.12 生态接入 9.0 → v0.9.0 状态与隔离与终端交互双 9.0
 > （可写子代理 + worktree 并行 + diff 着色）→ **v0.10.0 上下文路由 8.5 → 9.0（模型元数据 + 预算自适应）**。
+> v0.10.1 为真机反馈修复版（无机制新增，雷达不变）。
 
 ```
 维度          得分   对标   已达标                              失分点
@@ -28,8 +29,8 @@
 验证回路       9.0    9.0   5 钩子/默认测试钩子/verifier 交叉审查/类型检查钩子/auto-review 门禁  审查门禁仅拦一次（防死循环的代价）
 状态与隔离     9.0    9.5   检查点/undo/轮次快照/rewind/fork/switch/子代理隔离/中断续跑+/retry/write 子代理 worktree 沙箱+并行+merge(v0.9.0)  无容器/VM 级隔离（沙箱依赖 git worktree + 路径策略）
 记忆系统       8.0    8.0   三级记忆闭环/增量落盘/读写过滤/归并去重/滚动遗忘(v0.6.8)  无语义级归并（需模型）、无访问频率统计
-终端交互       9.0    9.0   自绘 TUI 全套/思考直显/工具树形合并/write+edit 彩色 diff 视图(v0.9.0)  无图片类内容展示
-质量基建       9.0    9.0   543 单测 + 32 题评测集 + 轨迹回放 + 离线回放子集进 CI(v0.6.9)  生态面依赖真实任务长期观测、无对照实验跑批
+终端交互       9.0    9.0   自绘 TUI 全套/思考直显/工具树形合并/write+edit 彩色 diff 视图(v0.9.0)/首字等待计时·宽字符安全擦行·空闲 resize 自愈·粘贴不截断(v0.10.1)  无图片类内容展示
+质量基建       9.0    9.0   556 单测 + 32 题评测集 + 轨迹回放 + 离线回放子集进 CI(v0.6.9)  生态面依赖真实任务长期观测、无对照实验跑批
 生态接入       9.0    9.5   web_fetch/web_search(三引擎)/Skills/MCP/Plugins/research 子代理  检索结果深验证靠提示词纪律（无自动事实核查）
 ────────────────────────────────────────────────────────────────────────────
 ```
@@ -118,16 +119,36 @@ agmind/
   builtin_skills/         随包内置技能（find-skills / skill-creator / mcp-setup，工作区/插件同名可覆盖）
 ```
 
-测试（runner 实测）：`test_core.py` 139 / `test_tui.py` 72 / `test_providers.py` 58 /
-`test_menu.py` 43 / `test_hooks.py` 37 / `test_evals.py` 24 / `test_phase1.py` 24 /
-`test_websearch.py` 23 / `test_parallel.py` 22（worktree 专项）/ `test_anthropic.py` 20 /
-`test_fallbacks.py` 20 / `test_modelmeta.py` 18（新，模型元数据专项）/
-`test_openclaw.py` 16（新，OpenClaw 导入专项）/ `test_release.py` 17 /
-`test_editor_screen.py` 10，共 543 用例。
+测试（runner 实测，v0.10.1 口径）：`test_core.py` 141 / `test_tui.py` 83 /
+`test_providers.py` 58 / `test_menu.py` 43 / `test_hooks.py` 37 / `test_evals.py` 24 /
+`test_phase1.py` 24 / `test_websearch.py` 23 / `test_parallel.py` 22（worktree 专项）/
+`test_anthropic.py` 20 / `test_fallbacks.py` 20 / `test_modelmeta.py` 18（模型元数据专项）/
+`test_openclaw.py` 16（OpenClaw 导入专项）/ `test_release.py` 17 /
+`test_editor_screen.py` 10，共 556 用例。
 
 ## 已交付（按版本）
 
-**v0.10.0（2026-12-18 · 开发完成待发版 · 模型元数据 + OpenClaw 一键迁移）**
+**v0.10.1（2026-12-29 · 已发布 · 真机反馈四处修复）**
+
+- **首字等待计时**（tui.Console.wait_begin/wait_end，loop._call_model 前后包裹）：
+  请求发出到首个 token 到达原先屏幕全空、光标不动，大上下文（数十万 token）下延迟
+  可达分钟级、看着像假死；现在原地显示「⠋ 等待模型响应… X.Xs」，首个正文/思考增量
+  到达即让位；首帧延 0.2s，快响应不闪（_start_spinner 统一路径，tool_exec 同源）
+- **宽字符安全擦行**（_spin_frame/_spin_end）：叠印字「✻ 思思考考 2.2s · 8 字字」根因
+  是 EL 在宽字符下只擦半边（VS Code/xterm.js），转圈帧与思考摘要行改回行首写新内容、
+  按上一帧 display_width 补空格擦尾；思考正文裸 \r（会退行首盖字）输出前剔
+- **空闲 resize 自愈**（editor._on_idle_tick + cli.resize_hook）：空闲拖窗口改高度后
+  输入框以下被裁、只有回车才恢复——读键等待带 250ms 超时（Windows
+  WaitForSingleObject / msvcrt kbhit / POSIX select），超时比对 (rows, cols)，变了就
+  relayout + cli 重设滚动区并重绘状态栏 + 按新宽度重画输入框；状态栏排版改取当前
+  终端列数（不再是启动快照）
+- **粘贴多行不截断**：多行粘贴的回车被当发送键、消息截断——Windows 探队「回车后
+  是否还排着按键」（PeekConsoleInputW，只认 KeyDown 无视鼠标），msvcrt 同判据；
+  POSIX 启用括号粘贴模式（\x1b[?2004h），标记内回车一律换行、\r\n 合并一次换行。
+  连带修复：POSIX 转义序列解析由贪婪读满 8 字节改前缀感知（否则粘贴体头几字节被吃）
+- 测试 543 → 556（转圈重写 2 / 等待计时 4 / 空闲重排 3 / 粘贴两态 2）
+
+**v0.10.0（2026-12-18 · 已发布 · 模型元数据 + OpenClaw 一键迁移）**
 
 - **modelmeta.py（新模块）**：双层数据源——内置表只收高置信经典规格（窗口/最大输出/
   推理/多模态，不含价格：时效性太强）；config.model_meta 主渠道（精确键 + `前缀*` 通配，
@@ -735,7 +756,7 @@ worktree 并行、LSP/tree-sitter 代码索引、OS 级沙箱、prompt caching�
 
 ## 质量基线
 
-- 470 个离线用例（`python -X utf8 -m unittest discover -s tests`），无需 API Key（t031 评测题额外需要 mypy；涉及用户级配置的用例注入临时 home，不读真机 `~/.agmind/`）
+- 556 个离线用例（`python -X utf8 -m unittest discover -s tests`），无需 API Key（t031 评测题额外需要 mypy；涉及用户级配置的用例注入临时 home，不读真机 `~/.agmind/`）
 - 评测集 32 题（`python -m evals.run`，真实 API；context 10 / verify 6 / tools 4 / hooks 3 /
   subagent 2 / memory 2 / skills 2 / state 1 / mcp 1 / permissions 1，其中 7 题携带离线回放 fixture）
 - 离线回放回归（`evals/run.py --replay`，fixtures 7 题，报告分离 last_report.replay.json，进 CI）
@@ -746,7 +767,7 @@ worktree 并行、LSP/tree-sitter 代码索引、OS 级沙箱、prompt caching�
 
 ## 仓库
 
-- 远程：github.com/Sogrey/agmind（main 与 dev 同步于 `v0.6.15`，tag 至 `v0.6.15`）
+- 远程：github.com/Sogrey/agmind（main 与 dev 同步，tag 至 `v0.10.1`）
 - 分支约定：dev 为工作分支，main 保持稳定；提交遵循 Conventional Commits
 
 > AI生成
