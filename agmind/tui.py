@@ -236,6 +236,7 @@ class Console:
         self._reason_cut = False
         self._reason_start = 0.0
         self._spin = 0
+        self._spin_w = 0  # 当前转圈行已写出的显示宽度（原地重写的擦除基准）
         self._think_verbose = True  # 默认：思考正文浅灰直接显示；/think off 静默
         self._last_kind = ""
         # 执行期转圈：TTY 下耗时工具原地显示“执行中… X.Xs”（真机反馈：不能长时间无输出）
@@ -267,9 +268,11 @@ class Console:
             print()
             print(theme.sgr(theme.GREY, line), flush=True)
         elif self._tty:
-            # 静默模式（TTY）：用 \r 覆盖 spinner，摘要行后空一行
-            sys.stdout.write("\r\x1b[K" + theme.sgr(theme.GREY, line) + "\n\n")
+            # 静默模式（TTY）：把转圈行原地改写成摘要行，再空一行
+            self._spin_frame(theme.sgr(theme.GREY, line))
+            sys.stdout.write("\n\n")
             sys.stdout.flush()
+            self._spin_w = 0  # 已换到新行，后续擦除不再按摘要行宽度补空格
         else:
             print(theme.sgr(theme.GREY, line), flush=True)
         self._reasoning = False
@@ -313,7 +316,9 @@ class Console:
                 shown = chunk[: len(chunk) - over] if over > 0 else chunk
                 if len(shown) < len(chunk):
                     self._reason_cut = True
-                sys.stdout.write(theme.sgr(theme.GREY, shown.replace("\n", "\n    ")))
+                # 裸 \r 会退回行首把已写的字盖掉（部分模型在思考里吐 \r）：先剔干净再缩进
+                shown = shown.replace("\r", "").replace("\n", "\n    ")
+                sys.stdout.write(theme.sgr(theme.GREY, shown))
                 if self._reason_cut:
                     sys.stdout.write(theme.sgr(theme.GREY, "\n  ⋯ …思考过长，后续省略"))
                 sys.stdout.flush()
@@ -331,8 +336,7 @@ class Console:
             + " "
             + theme.sgr(theme.GREY, f"思考中… {elapsed:.1f}s · {self._reason_len} 字")
         )
-        sys.stdout.write("\r\x1b[K" + line)
-        sys.stdout.flush()
+        self._spin_frame(line)
 
     def tool_call(self, name: str, desc: str) -> None:
         self._stop_exec()
@@ -443,15 +447,36 @@ class Console:
 
     # ---------- 执行期可见性（真机反馈：耗时操作长时间无输出像卡死） ----------
 
-    def tool_exec(self, name: str) -> None:
-        """工具开始执行（审批之后、执行之前由 loop 调）：TTY 下原地转圈 + 计时。
+    def _spin_frame(self, line: str) -> None:
+        """原地重写转圈行：回到行首写新内容，再按上一帧宽度补空格擦尾。
 
-        非 TTY（管道/测试/重定向）零输出；任何下一条输出都会先停掉它。
+        为什么不用 \x1b[K：CJK 双宽字符下部分终端（VS Code/xterm.js）的行尾擦除
+        只认半边，残字与新字叠印成「思思考考」「8 字字」（真机 2026-12-19）。
+        按 display_width 补空格是几何确定的擦除，不依赖终端对宽字符的 EL 语义。
+        """
+        width = theme.display_width(line)
+        pad = " " * max(0, self._spin_w - width)
+        sys.stdout.write("\r" + line + pad)
+        sys.stdout.flush()
+        self._spin_w = width
+
+    def _spin_end(self) -> None:
+        """擦掉当前转圈行（按已写宽度整行覆盖空格），光标回到行首。"""
+        if not self._spin_w:
+            return
+        sys.stdout.write("\r" + " " * self._spin_w + "\r")
+        sys.stdout.flush()
+        self._spin_w = 0
+
+    def _start_spinner(self, label: str) -> None:
+        """起一条原地转圈计时行（TTY 才有输出；任何下一条输出都会先停掉它）。
+
+        label 是动词短语（如「Bash 执行中…」「等待模型响应…」），帧文本为
+        `<label> X.Xs`。首帧延迟 0.2s：快响应连帧都不出现，不闪。
         """
         self._stop_exec()
-        if not self._tty:
+        if not self._tty or not label:
             return
-        label = TOOL_LABELS.get(name, name)
         stop = threading.Event()
         start = time.time()
 
@@ -463,15 +488,34 @@ class Console:
                 self._sb.check_geometry()
                 frame = SPINNER[i % len(SPINNER)]
                 i += 1
-                line = "  " + theme.sgr(theme.YELLOW, frame) + " " + theme.sgr(
-                    theme.GREY, f"{label} 执行中… {time.time() - start:.1f}s"
+                self._spin_frame(
+                    "  " + theme.sgr(theme.YELLOW, frame) + " "
+                    + theme.sgr(theme.GREY, f"{label} {time.time() - start:.1f}s")
                 )
-                sys.stdout.write("\r\x1b[K" + line)
-                sys.stdout.flush()
 
         self._exec_stop = stop
         self._exec_thread = threading.Thread(target=_spin, daemon=True)
         self._exec_thread.start()
+
+    def tool_exec(self, name: str) -> None:
+        """工具开始执行（审批之后、执行之前由 loop 调）：TTY 下原地转圈 + 计时。
+
+        非 TTY（管道/测试/重定向）零输出；任何下一条输出都会先停掉它。
+        """
+        label = TOOL_LABELS.get(name, name)
+        self._start_spinner(f"{label} 执行中…")
+
+    def wait_begin(self, label: str = "等待模型响应…") -> None:
+        """请求已发出、首字未到的空档也给出可见计时。
+
+        真机 2026-12-19：大上下文（50 万 token 级）下首字延迟可达分钟级，这段
+        时间屏幕全空、光标不动，看着像假死。由 loop 在发起请求前调用、收尾时
+        调 wait_end；首个 text/reasoning 事件到达时也会被各自的 _stop_exec 撤掉。
+        """
+        self._start_spinner(label)
+
+    def wait_end(self) -> None:
+        self._stop_exec()
 
     def _stop_exec(self) -> None:
         thread = self._exec_thread
@@ -480,17 +524,21 @@ class Console:
         self._exec_stop.set()
         thread.join()
         self._exec_thread = None
+        self._exec_stop = None
         if self._tty:
-            sys.stdout.write("\r\x1b[K")  # 清掉转圈行，给真正的输出让位
-            sys.stdout.flush()
+            self._spin_end()  # 清掉转圈行，给真正的输出让位
 
     # ---------- 固定状态栏 ----------
 
     def status_bar(self, left: str, right: str) -> None:
-        """启用/刷新底部状态栏（每轮输入前调用，顺带处理终端尺寸变化）。"""
+        """启用/刷新底部状态栏（每轮输入前调用，顺带处理终端尺寸变化）。
+
+        宽度取当前终端列数而不是 Console.width（启动时快照）：窗口拉宽/拉窄后
+        状态栏左右两段的排版要跟着走（真机 2026-12-19 空闲 resize 重排）。
+        """
         if not self._tty:
             return
-        self._sb.enable(left, right, self.width)
+        self._sb.enable(left, right, theme.terminal_width())
 
     def status_bar_touch(self, _text: str = "") -> None:
         """editor 写入后调用（带写入内容参数）：擦除序列会波及状态栏，按需重绘。"""

@@ -478,21 +478,34 @@ class AgentLoop:
         schemas = tools.schemas(self.tool_filter, config=self.config)  # gated 工具按配置下发
         if self.mcp is not None and self.tool_filter is None:
             schemas = schemas + self.mcp.schemas()  # MCP 动态工具只在主循环出现
-        if not stream:
-            return self.llm.chat(self.messages, schemas)
 
-        response: LLMResponse | None = None
-        for event in self.llm.stream(self.messages, schemas):
-            kind = event["type"]
-            if kind == "text":
-                self.console.text(event["text"])
-            elif kind == "reasoning":
-                self.console.reasoning(event["text"])
-            elif kind == "done":
-                response = event["response"]
-        if response is None:
-            raise LLMError("流式响应未返回完整结果")
-        return response
+        # 请求发出到首字到达之间的空档可能很久（50 万 token 级上下文下分钟级）：
+        # 这段要有可见计时，否则屏幕全空、光标不动，看着像假死（真机 2026-12-19）。
+        # 首个 text/reasoning 事件会让 console 各自的 _stop_exec 撤掉它；wait_end 兜底
+        # （空响应、报错、只有 done 的响应）。无该钩子的控制台（SilentConsole/管道）不受影响。
+        wait_begin = getattr(self.console, "wait_begin", None)
+        wait_end = getattr(self.console, "wait_end", None)
+        if wait_begin:
+            wait_begin()
+        try:
+            if not stream:
+                return self.llm.chat(self.messages, schemas)
+
+            response: LLMResponse | None = None
+            for event in self.llm.stream(self.messages, schemas):
+                kind = event["type"]
+                if kind == "text":
+                    self.console.text(event["text"])
+                elif kind == "reasoning":
+                    self.console.reasoning(event["text"])
+                elif kind == "done":
+                    response = event["response"]
+            if response is None:
+                raise LLMError("流式响应未返回完整结果")
+            return response
+        finally:
+            if wait_end:
+                wait_end()
 
     # ---------- 工具 ----------
 

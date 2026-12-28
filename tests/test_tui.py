@@ -463,7 +463,8 @@ class ExecSpinnerTests(unittest.TestCase):
         out = buffer.getvalue()
         self.assertIn("Bash 执行中…", out)
         self.assertIn("0.", out)  # 计时在走
-        self.assertIn("\r\x1b[K", out)  # 停止时清行让位
+        self.assertNotIn("\x1b[K", out)      # 不用行尾擦除（CJK 下部分终端只擦半边）
+        self.assertRegex(out, r"\r {10,}\r")  # 停止时按上一帧宽度补空格清行
         self.assertIn("3 passed", out)
 
     def test_non_tty_spinner_is_silent(self):
@@ -489,6 +490,94 @@ class ExecSpinnerTests(unittest.TestCase):
         out = buffer.getvalue()
         self.assertIn("web_fetch 执行中…", out)
         self.assertNotIn("执行中…\x1b[K正文", out.replace("\r", ""))  # 转圈已清行，正文不粘行
+
+
+class SpinnerRewriteTests(unittest.TestCase):
+    """转圈行/摘要行的原地重写必须宽字符安全（真机 2026-12-19）。
+
+    现象：静默思考收尾后出现叠印字「✻ 思思考考 2.2s · 8 字字」——CJK 双宽字符下
+    \x1b[K 在部分终端（VS Code/xterm.js）只擦半边，残字与新字叠在一起。
+    修法：回到行首写新内容，再按上一帧 display_width 补空格擦尾，不用 EL。
+    """
+
+    def _console(self):
+        console = Console(color=False, footer=False)
+        console._tty = True
+        return console
+
+    def test_spin_frame_erases_previous_width_with_spaces(self):
+        buffer = io.StringIO()
+        console = self._console()
+        with redirect_stdout(buffer):
+            console._spin_frame("思考")   # 宽 4
+            console._spin_frame("一")     # 宽 2：补 2 个空格盖住上一帧的第二个字
+            console._spin_end()
+        self.assertEqual(buffer.getvalue(), "\r思考\r一  \r  \r")
+
+    def test_quiet_summary_rewrite_has_no_erase_in_line(self):
+        buffer = io.StringIO()
+        console = self._console()
+        console.set_think_verbose(False)
+        with redirect_stdout(buffer):
+            console.reasoning("一二三四五六七八")
+            console.text("答案。")
+            console.text_end()
+        out = buffer.getvalue()
+        self.assertIn("✻ 思考", out)       # 摘要行照出
+        self.assertNotIn("\x1b[K", out)    # 不再依赖行尾擦除
+        # 摘要行前面是转圈帧（更长）：写新内容后应补空格，行宽不少于上一帧
+        seg = out.split("\r")[-1].split("\n")[0]
+        self.assertTrue(seg.startswith("  ✻ 思考"))
+        self.assertGreaterEqual(theme.display_width(seg), theme.display_width("  ⠋ 思考中… 0.0s · 8 字"))
+
+
+class WaitIndicatorTests(unittest.TestCase):
+    """首字空档的可见计时（真机 2026-12-19：大上下文下屏幕全空像假死）。"""
+
+    def test_wait_indicator_shows_then_clears(self):
+        buffer = io.StringIO()
+        console = Console(color=False, footer=False)
+        console._tty = True
+        with redirect_stdout(buffer):
+            console.wait_begin()
+            time.sleep(0.35)  # 至少出一帧
+            console.text("正文来了")
+            console.text_end()   # 首字到达即撤计时，正文行随 text_end 刷出
+            console.wait_end()
+        out = buffer.getvalue()
+        self.assertIn("等待模型响应…", out)
+        self.assertNotIn("\x1b[K", out)
+        self.assertIn("正文来了", out)
+
+    def test_wait_indicator_silent_when_not_tty(self):
+        buffer = io.StringIO()
+        with redirect_stdout(buffer):
+            console = Console(color=False, footer=False)  # 非 TTY：零输出
+            console.wait_begin()
+            time.sleep(0.3)
+            console.wait_end()
+        self.assertEqual(buffer.getvalue(), "")
+
+    def test_fast_response_writes_nothing(self):
+        """首帧延迟 0.2s：快响应连一帧都不出，不闪。"""
+        buffer = io.StringIO()
+        console = Console(color=False, footer=False)
+        console._tty = True
+        with redirect_stdout(buffer):
+            console.wait_begin()
+            console.wait_end()
+        self.assertEqual(buffer.getvalue(), "")
+
+    def test_verbose_reasoning_strips_bare_cr(self):
+        """思考里的裸 \r 会退回行首盖字：先剔干净再输出。"""
+        buffer = io.StringIO()
+        console = Console(color=False, footer=False)
+        with redirect_stdout(buffer):
+            console.reasoning("甲\r乙")
+            console.text_end()
+        out = buffer.getvalue()
+        self.assertIn("甲乙", out)
+        self.assertNotIn("甲\r乙", out)
 
 
 class CommandTests(unittest.TestCase):
@@ -638,6 +727,83 @@ class KeyMappingTests(unittest.TestCase):
         # 普通字符
         self.assertEqual(
             translate(FakeReader([FakeEvent(0x41, "a", 0)])), ("text", "a")
+        )
+
+    def test_paste_enter_inserts_newline_when_more_input_pending(self):
+        """粘贴里的回车不当发送（真机 2026-12-28：多行 JSON 粘到第一个换行就截断提交）。
+
+        多行粘贴是整批进控制台缓冲的：回车后面还排着按键 = 粘贴体，当换行；
+        单次敲击回车（队列空）才是发送。
+        """
+        editor_mod = sys.modules["agmind.editor"]
+
+        class FakeEvent2:
+            def __init__(self, vk, ch, state):
+                self.wVirtualKeyCode = vk
+                self.uChar = ch
+                self.dwControlKeyState = state
+
+        class FakeReader2:
+            def __init__(self, events, pending):
+                self.events = list(events)
+                self.has_pending_key = lambda: pending
+
+            def next_event(self):
+                return self.events.pop(0)
+
+        translate = editor_mod.LineEditor._translate_key_event
+        enter = FakeEvent2(0x0D, "\r", 0)
+        self.assertEqual(
+            translate(FakeReader2([enter], pending=True)), ("newline", "")
+        )
+        self.assertEqual(
+            translate(FakeReader2([enter], pending=False)), ("enter", "")
+        )
+
+    def test_posix_bracketed_paste_markers_and_crlf_fusion(self):
+        """POSIX：粘贴包裹标记识别；粘贴体里 \r\n 合并成一次换行，孤立 \r 仍是发送。"""
+        editor_mod = sys.modules["agmind.editor"]
+
+        class FakeSelect:
+            def __init__(self, ready):
+                self.ready = list(ready)
+
+            def select(self, r, w, e, t=None):
+                return ([r[0]], [], []) if self.ready and self.ready.pop(0) else ([], [], [])
+
+        class FakeOs:
+            def read(self, fd, n):
+                return self.payload.pop(0)
+
+        key = editor_mod.LineEditor._posix_key
+
+        def os_with(*payload):
+            fake = FakeOs()
+            fake.payload = list(payload)
+            return fake
+
+        self.assertEqual(
+            key(0, FakeSelect([True] * 5), os_with(b"\x1b", b"[", b"2", b"0", b"0", b"~")),
+            ("paste_start", ""),
+        )
+        self.assertEqual(
+            key(0, FakeSelect([True] * 5), os_with(b"\x1b", b"[", b"2", b"0", b"1", b"~")),
+            ("paste_end", ""),
+        )
+        # 方向键等既有转义序列不受前缀感知改造影响
+        self.assertEqual(
+            key(0, FakeSelect([True, True]), os_with(b"\x1b", b"[", b"A")), ("up", "")
+        )
+        # 不认识的序列照旧降级为 esc，多余字节不吃
+        self.assertEqual(
+            key(0, FakeSelect([True]), os_with(b"\x1b", b"x")), ("esc", "")
+        )
+        # 粘贴体里的 \r\n 一次换行；孤立 \r（真实回车）仍是发送
+        self.assertEqual(
+            key(0, FakeSelect([True]), os_with(b"\r", b"\n"), pasting=True), ("newline", "")
+        )
+        self.assertEqual(
+            key(0, FakeSelect([]), os_with(b"\r"), pasting=True), ("enter", "")
         )
 
 
@@ -943,6 +1109,48 @@ class StatusBarGeometryTests(unittest.TestCase):
 
         out = self._capture(run)
         self.assertNotIn("\x1b[23;1H\n", out)      # 区内：不折腾，零额外输出
+
+
+class IdleResizeTests(unittest.TestCase):
+    """空闲 resize（真机 2026-12-19）：拖动窗口后输入框以下被裁、晃鼠标不恢复，
+    只有回车（submit→重绘）才恢复——空闲时没有任何心跳去发现几何变化。
+
+    修法：读键等待带 250ms 超时，超时即做一次几何比对；变了就重算框宽、
+    调 resize_hook（cli 重设滚动区+状态栏）、重画输入框。
+    """
+
+    def _state(self, writes):
+        return editor._State("", "", None, [], writes.append, 100)
+
+    def test_idle_tick_relayouts_and_redraws_on_size_change(self):
+        writes: list[str] = []
+        state = self._state(writes)
+        ed = editor.LineEditor()
+        hooked: list[bool] = []
+        ed.resize_hook = lambda: hooked.append(True)
+        with unittest.mock.patch("agmind.theme.terminal_height", return_value=30), \
+                unittest.mock.patch("agmind.theme.terminal_width", return_value=120):
+            ed._on_idle_tick(state)
+        self.assertEqual(hooked, [True])          # 先让 cli 重设滚动区/状态栏
+        self.assertEqual(state.cols, 120)
+        self.assertEqual(state.geom, (30, 120))
+        self.assertTrue(writes)                   # 输入框按新宽度重画
+
+    def test_idle_tick_silent_when_geometry_same(self):
+        writes: list[str] = []
+        state = self._state(writes)
+        ed = editor.LineEditor()
+        with unittest.mock.patch("agmind.theme.terminal_height", return_value=state.geom[0]), \
+                unittest.mock.patch("agmind.theme.terminal_width", return_value=state.cols):
+            ed._on_idle_tick(state)
+        self.assertEqual(writes, [])              # 零额外输出，不干扰按键路径
+
+    def test_relayout_clamps_box_width(self):
+        state = self._state([])
+        state.relayout(40)
+        self.assertGreaterEqual(state.box_w, 24)
+        self.assertLessEqual(state.box_w, 108)
+        self.assertEqual(state.text_w, state.box_w - 8)
 
 
 if __name__ == "__main__":

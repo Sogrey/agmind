@@ -8,10 +8,10 @@ Python 3.10+ · stdlib only · any OpenAI-compatible endpoint · hand-rolled ter
 
 [English](README.en.md) | [简体中文](README.md)
 
-[![version](https://img.shields.io/badge/version-0.10.0-olive.svg)](#changelog)
+[![version](https://img.shields.io/badge/version-0.10.1-olive.svg)](#changelog)
 [![python](https://img.shields.io/badge/python-3.10%2B-blue.svg)](pyproject.toml)
 [![deps](https://img.shields.io/badge/dependencies-0-green.svg)](pyproject.toml)
-[![tests](https://img.shields.io/badge/tests-543%20passing-brightgreen.svg)](#tests)
+[![tests](https://img.shields.io/badge/tests-556%20passing-brightgreen.svg)](#tests)
 
 </div>
 
@@ -35,7 +35,9 @@ validate the orchestration hypothesis of a "domain agent".
 
 The terminal UI is also hand-rolled — no prompt_toolkit / rich / readline:
 a bordered input box (Enter to send, Ctrl/Shift+Enter for newline, CJK soft
-wrap, Tab completion menu, history, freezes into a user message card on submit),
+wrap, Tab completion menu, history, freezes into a user message card on
+submit, multi-line paste never submits early — pasted newlines become
+newlines, see the bracketed-paste and pending-key handling in `editor.py`),
 streaming Markdown, CJK hanging indent, code-block syntax highlighting, and a
 collapsible reasoning panel — all in `agmind/editor.py`, `markdown.py`,
 `highlight.py`, and `theme.py`.
@@ -387,7 +389,7 @@ auto-opened command menu lists file commands too.
 python -m unittest discover -s tests -v
 ```
 
-All 509 cases run offline (kernel covers policy incl. project-level permissions /
+All 556 cases run offline (kernel covers policy incl. project-level permissions /
 tools / compression / memory / hooks and default hooks / type-check hooks /
 auto-review gate / subagents and reviewer isolation / Skills and /skill / full
 MCP incl. the /mcp command / plugin building blocks; worktree parallel orchestration,
@@ -396,7 +398,9 @@ archiving and replay; phase 1 covers file commands / session management /
 WebFetch; UI covers input-box redraw without drift, soft wrap and scrolling,
 terminal-emulation verification, Markdown layout, syntax highlighting, command
 completion (fuzzy + auto menu), reasoning state, tool tree merging, and
-Enter/newline key translation, hint-line left/right layout and middle
+Enter/newline key translation, first-token wait timer, CJK-safe in-place line
+rewrite, idle resize self-healing, multi-line paste without early submit,
+hint-line left/right layout and middle
 ellipsis) — no API key needed. Non-TTY environments (pipes, CI) fall back to
 `input()`; `--no-color` or `NO_COLOR` disables all color.
 
@@ -430,6 +434,41 @@ agmind/
 ```
 
 ## Changelog
+
+### 0.10.1 (2026-12-29 · Four real-terminal fixes: visible wait, clean rewrite, resize self-healing, paste without early submit)
+
+- **Visible first-token wait**: from request to the first streamed token the
+  screen used to be blank and the cursor frozen — with large contexts (hundreds
+  of thousands of tokens) that delay can reach minutes and looks like a hang.
+  Now an in-place timer "⠋ 等待模型响应… X.Xs" (waiting for the model) runs
+  until the first text/reasoning delta lands; fast responses never even print
+  a frame (0.2s first-frame delay)
+- **Overlapping glyphs fixed**: "✻ 思思考考 2.2s · 8 字字" (each CJK char
+  doubled) came down to end-of-line-erase (EL) only clearing half of a
+  double-width character on some terminals (VS Code / xterm.js), leaving the
+  previous frame's tail overlapping the new one. Spinner frames and the
+  reasoning summary line now rewrite via carriage-return + padding to the
+  previous frame's display width — geometry-defined erasure, no reliance on
+  terminal EL semantics; stray bare `\r` inside reasoning text (which also
+  jumps the cursor back) is stripped before printing
+- **Idle resize self-healing**: after dragging the terminal height, content
+  below the input box (the docked status bar row) used to be clipped away —
+  mouse movement didn't help, only Enter redrew. Key reads now wait with a
+  250ms timeout; the timeout does a geometry heartbeat: on change, re-set the
+  scroll region, redraw the status bar, and repaint the input box at the new
+  width. Status-bar layout now uses the current terminal columns (not the
+  startup snapshot). POSIX and the msvcrt fallback path are covered too
+- **Multi-line paste no longer submits early**: pasting multi-line content
+  (JSON responses, logs, code) used to submit at the first newline and
+  truncate the message. On Windows, a return with more keys still queued in
+  the console buffer is treated as a paste (single keypresses leave the queue
+  empty; mouse events excluded); on POSIX, bracketed paste mode is enabled
+  (`\x1b[?2004h`) and newlines inside the markers stay newlines. Known
+  trade-off: on Windows a paste whose last line already ends with a newline
+  submits immediately (with complete content)
+- Tests 543 → 556 (6 first-token wait cases, 2 CJK-safe rewrite cases, 3 idle
+  relayout cases, 2 paste-semantics cases); every fix in this release was
+  driven by real-terminal feedback and re-verified in the VS Code terminal
 
 ### 0.10.0 (2026-12-18 · Model metadata: adaptive context budget + /cost pricing + status provenance)
 

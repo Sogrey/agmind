@@ -14,11 +14,13 @@ from __future__ import annotations
 
 import os
 import sys
+import time
 from collections import deque
 
 from . import theme
 
 HINT_PREFIX = "  "
+IDLE_POLL_MS = 250  # 空闲轮询间隔：终端尺寸变化在 0.25s 内被发现并重排
 
 
 class Completer:
@@ -92,11 +94,59 @@ class _WindowsKeyReader:
             if record.Event.bKeyDown:
                 self._pending.append(record.Event)
 
-    def next_event(self):
-        """阻塞取下一个按键按下事件。"""
+    def next_event(self, timeout_ms: int | None = None):
+        """取下一个按键按下事件。
+
+        timeout_ms 给定时带超时：超时返回 None（没有按键），让调用方做空闲心跳
+        （终端尺寸变化→立即重排）。不给则无限阻塞，保持老行为。
+        """
         while not self._pending:
+            if timeout_ms is not None:
+                if not self._wait_input(timeout_ms):
+                    return None  # 超时：这段时间没有输入事件
+                self._fill()
+                continue
             self._fill()
         return self._pending.popleft()
+
+    def _wait_input(self, timeout_ms: int) -> bool:
+        """带超时等"输入事件可读"（WAIT_OBJECT_0 为真）。
+
+        ReadConsoleInputW 是无限阻塞的，拖动窗口后只有按键/回车才会触发重绘
+        （真机 2026-12-19：空闲 resize 后输入框以下被裁掉、晃鼠标不恢复）；
+        轮询必须有个带超时的等待口子。
+        """
+        try:
+            fn = self._kernel32.WaitForSingleObject
+            fn.argtypes = [self._ctypes.c_void_p, self._ctypes.c_uint32]
+            fn.restype = self._ctypes.c_uint32
+            return fn(self._ctypes.c_void_p(self._handle), int(timeout_ms)) == 0
+        except Exception:  # noqa: BLE001 - 等不到控制台就退回阻塞读
+            return True
+
+    def has_pending_key(self) -> bool:
+        """控制台输入缓冲里是否还有后续按键（只认 KeyDown，无视鼠标/KeyUp）。
+
+        粘贴是整批落进控制台缓冲的：看见回车时若后面还排着按键，几乎必然是
+        粘贴体而不是「敲回车的同时正好在敲下一个键」。用 PeekConsoleInputW
+        探队头而不取出，并滤掉鼠标/KeyUp 事件——不然动鼠标时会误判成粘贴。
+        """
+        if self._pending:
+            return True
+        try:
+            batch = (self._record_type * 16)()
+            count = self._wintypes.DWORD(0)
+            if not self._kernel32.PeekConsoleInputW(
+                self._handle, batch, 16, self._ctypes.byref(count)
+            ):
+                return False
+            for i in range(count.value):
+                record = batch[i]
+                if record.EventType == 0x0001 and record.Event.bKeyDown:
+                    return True
+            return False
+        except Exception:  # noqa: BLE001 - 探不到就按无排队处理，回退发送语义
+            return False
 
 
 class _State:
@@ -125,6 +175,15 @@ class _State:
         self.cursor_row = 0
         # 上一帧渲染高度（redraw/erase 有界擦除用，绝不波及下方状态栏）
         self.last_height = 0
+        # 本帧几何快照：空闲心跳比对用（行数, 列数）；变了就重排（真机 2026-12-19）
+        self.geom = (theme.terminal_height(), self.cols)
+
+    def relayout(self, cols: int, rows: int | None = None) -> None:
+        """终端尺寸变化后重算框宽/折行宽度，并更新几何快照。"""
+        self.cols = max(30, cols)
+        self.box_w = max(24, min(self.cols - 2, 108))
+        self.text_w = max(8, self.box_w - 8)
+        self.geom = (rows if rows is not None else theme.terminal_height(), self.cols)
 
     # ---------- 文本布局 ----------
 
@@ -422,6 +481,17 @@ class _State:
         self.cursor = len(self.buf)
 
 
+# POSIX 转义序列表：值是 _State.handle 认的 kind；b"[200~"/"[201~" 是括号粘贴
+# 包裹标记（bracketed paste），多行粘贴时终端用它把粘贴体与键入区分开
+_POSIX_ESC_SEQUENCES = {
+    b"[A": "up", b"[B": "down", b"[C": "right", b"[D": "left",
+    b"[H": "home", b"[F": "end", b"OH": "home", b"OF": "end",
+    b"[3~": "delete", b"[1~": "home", b"[7~": "home",
+    b"[4~": "end", b"[8~": "end",
+    b"[200~": "paste_start", b"[201~": "paste_end",
+}
+
+
 class LineEditor:
     def __init__(self, completer: Completer | None = None, history: list[str] | None = None) -> None:
         self.completer = completer
@@ -429,6 +499,8 @@ class LineEditor:
         # 输出钩子（可选）：固定状态栏模式下，editor 的 \x1b[J / \x1b[2J 会擦掉底部
         # 状态栏，cli 挂钩子在每次写入后按需重绘
         self.write_hook = None
+        # 终端尺寸变化钓子（可选）：cli 挂钩子在窗口 resize 后重设滚动区/状态栏
+        self.resize_hook = None
         # 上一轮没有任何新输出（如空回车）时置 True：跳过分隔换行，输入框原地重绘，
         # 否则每按一次回车框就下移一行、逐步覆盖下方内容（真机 2026-12-16）
         self.skip_leading_newline = False
@@ -516,9 +588,16 @@ class LineEditor:
         import msvcrt
 
         while True:
+            # 空闲轮询（真机 2026-12-19）：msvcrt 路径无法带超时等键，
+            # 用 kbhit 非阻塞查，没键就做几何心跳
+            while not msvcrt.kbhit():
+                self._on_idle_tick(state)
+                time.sleep(IDLE_POLL_MS / 1000)
             key = self._windows_key(msvcrt)
             if key is None:
                 continue
+            if key[0] == "enter" and msvcrt.kbhit():
+                key = ("newline", "")  # 粘贴中的回车（同事件路径，2026-12-28）
             result = state.handle(*key)
             if result:
                 return result
@@ -527,6 +606,8 @@ class LineEditor:
                 key = self._windows_key(msvcrt)
                 if key is None:
                     continue
+                if key[0] == "enter" and msvcrt.kbhit():
+                    key = ("newline", "")
                 result = state.handle(*key)
                 if result:
                     return result
@@ -542,7 +623,11 @@ class LineEditor:
 
     def _loop_windows_events(self, state: _State, reader) -> tuple[str, str]:
         while True:
-            key = self._translate_key_event(reader)
+            event = reader.next_event(IDLE_POLL_MS)
+            if event is None:  # 超时：空闲心跳，只看几何变化
+                self._on_idle_tick(state)
+                continue
+            key = self._translate_event(event, reader)
             if key is None:
                 continue
             result = state.handle(*key)
@@ -550,7 +635,10 @@ class LineEditor:
                 return result
             reader_pending = len(reader._pending) if hasattr(reader, "_pending") else 0
             while reader_pending:
-                key = self._translate_key_event(reader)
+                event = reader.next_event(0)
+                if event is None:
+                    break
+                key = self._translate_event(event, reader)
                 reader_pending -= 1
                 if key is None:
                     continue
@@ -559,18 +647,48 @@ class LineEditor:
                     return result
             state.redraw()
 
+    def _on_idle_tick(self, state: _State) -> None:
+        """空闲心跳：终端尺寸变了就立即重排，不等按键。
+
+        真机 2026-12-19：拖动窗口高度后，输入框以下（驻底状态栏所在行）被裁掉，
+        晃鼠标也不恢复，只有回车（submit→重绘）才恢复——因为空闲时没有任何
+        心跳去发现几何变化；conhost/VS Code 终端也不给 SIGWINCH，只能靠读键
+        等待的超时口子轮询。重排顺序：先让 cli 重设滚动区（DECSTBM 行数变了）
+        并重绘状态栏，再把输入框按新宽度重画。
+        """
+        rows = theme.terminal_height()
+        cols = theme.terminal_width(cap=200)
+        if (rows, cols) == state.geom:
+            return
+        state.relayout(cols, rows)
+        if self.resize_hook is not None:
+            self.resize_hook()
+        state.redraw()
+
     @staticmethod
     def _translate_key_event(reader) -> tuple[str, str] | None:
         """把一个原始键事件翻译成 (kind, data)。事件回车/修饰键状态判断换行。"""
-        event = reader.next_event()
+        return LineEditor._translate_event(reader.next_event(), reader)
+
+    @staticmethod
+    def _translate_event(event, reader) -> tuple[str, str] | None:
         ctrl = bool(event.dwControlKeyState & _WindowsKeyReader.CTRL)
         shift = bool(event.dwControlKeyState & _WindowsKeyReader.SHIFT)
         vk = event.wVirtualKeyCode
         ch = event.uChar or ""
 
         if vk == _WindowsKeyReader.VK_RETURN:
-            # 与终端字符翻译无关：Ctrl/Shift 按住就是换行，否则发送
-            return ("newline" if (ctrl or shift) else "enter"), ""
+            # 与终端字符翻译无关：Ctrl/Shift 按住就是换行
+            if ctrl or shift:
+                return ("newline", "")
+            # 粘贴保护（真机 2026-12-28）：多行粘贴是整批进控制台缓冲的，
+            # 粘贴里的回车后面必然还排着后续按键——当换行处理，否则第一个
+            # 换行就把消息截断提交（多行 JSON 粘到「{」后面就发出去了）。
+            # 单次敲击回车（队列无后续按键）才是发送。已知取舍：粘贴尾带
+            # 换行时会立即提交，当时内容是完整的。
+            if reader is not None and getattr(reader, "has_pending_key", lambda: False)():
+                return ("newline", "")
+            return ("enter", "")
         vk_map = {
             _WindowsKeyReader.VK_HOME: "home",
             _WindowsKeyReader.VK_END: "end",
@@ -655,31 +773,69 @@ class LineEditor:
             attrs = termios.tcgetattr(fd)
             attrs[0] &= ~termios.ICRNL
             termios.tcsetattr(fd, termios.TCSADRAIN, attrs)
+            # 括号粘贴模式（bracketed paste）：支持的终端会把多行粘贴包在
+            # \x1b[200~…\x1b[201~ 里——粘贴内的回车一律当换行，不再截断提交
+            # （真机 2026-12-28：多行 JSON 粘到第一个换行就自动提交）
+            self._emit("\x1b[?2004h")
+            pasting = False
+            pushback: list[bytes] = []
             while True:
-                kind, data = self._posix_key(fd, select, os)
+                ready = select.select([fd], [], [], IDLE_POLL_MS / 1000)
+                if not ready[0]:  # 超时：空闲心跳，只看几何变化
+                    self._on_idle_tick(state)
+                    continue
+                kind, data = self._posix_key(fd, select, os, pasting, pushback)
+                if kind == "paste_start":
+                    pasting = True
+                    continue
+                if kind == "paste_end":
+                    pasting = False
+                    continue
+                if pasting and kind == "enter":
+                    kind = "newline"
                 result = state.handle(kind, data)
                 if result:
                     return result
                 state.redraw()
         finally:
+            self._emit("\x1b[?2004l")
             termios.tcsetattr(fd, termios.TCSADRAIN, old)
 
     @staticmethod
-    def _posix_key(fd, select, os_mod) -> tuple[str, str]:
-        raw = os_mod.read(fd, 1)
+    def _posix_key(fd, select, os_mod, pasting: bool = False, pushback: list[bytes] | None = None) -> tuple[str, str]:
+        def read1() -> bytes:
+            if pushback:
+                return pushback.pop()
+            return os_mod.read(fd, 1)
+
+        raw = read1()
         if raw == b"\x1b":
+            # 前缀感知地收集转义序列，不能贪婪读满 8 字节——粘贴包裹标记
+            # \x1b[200~ 后面紧跟着粘贴体一整批，贪婪读会把正文头几个字节吃掉
             seq = b""
-            while len(seq) < 8 and select.select([fd], [], [], 0.01)[0]:
-                seq += os_mod.read(fd, 1)
-            mapping = {
-                b"[A": "up", b"[B": "down", b"[C": "right", b"[D": "left",
-                b"[H": "home", b"[F": "end", b"OH": "home", b"OF": "end",
-                b"[3~": "delete", b"[1~": "home", b"[7~": "home",
-                b"[4~": "end", b"[8~": "end",
-            }
-            return mapping.get(seq, "esc"), ""
+            while len(seq) < 8:
+                if seq in _POSIX_ESC_SEQUENCES:
+                    return _POSIX_ESC_SEQUENCES[seq], ""
+                can_extend = any(
+                    len(s) > len(seq) and s.startswith(seq) for s in _POSIX_ESC_SEQUENCES
+                )
+                ready = (
+                    select.select([fd], [], [], 0.01)[0] if select is not None else []
+                )
+                if not can_extend or not ready:
+                    return _POSIX_ESC_SEQUENCES.get(seq, "esc"), ""
+                seq += read1()
+            return _POSIX_ESC_SEQUENCES.get(seq, "esc"), ""
 
         if raw == b"\r":
+            # ICRNL 已关：真实回车是孤立 \r。粘贴体里若终端送的是 \r\n 成对，
+            # 就地合并成一次换行；预读出来的字节若不是 \n，塞回 pushback 别吃正文
+            if pasting and select is not None and select.select([fd], [], [], 0.01)[0]:
+                nxt = read1()
+                if nxt == b"\n":
+                    return "newline", ""
+                if pushback is not None and nxt:
+                    pushback.append(nxt)
             return "enter", ""
         if raw == b"\n":  # Ctrl+回车（或 Ctrl-J）：在输入框里换行
             return "newline", ""

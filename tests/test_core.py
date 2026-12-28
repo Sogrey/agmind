@@ -1529,6 +1529,47 @@ class ToolExecHookTests(unittest.TestCase):
         self.assertIn("完成", answer)
 
 
+class WaitIndicatorHookTests(unittest.TestCase):
+    """首字空档可见性：loop 在发起请求前回调 console.wait_begin、收尾 wait_end。
+
+    真机 2026-12-19：50 万 token 级上下文下首字延迟可达分钟级，此前这段屏幕全空、
+    光标不动，看着像假死。无该钩子的控制台（SilentConsole、管道模式）不受影响。
+    """
+
+    class WaitConsole(SilentConsole):
+        def __init__(self):
+            self.events = []
+
+        def wait_begin(self, label="等待模型响应"):
+            self.events.append("begin")
+
+        def wait_end(self):
+            self.events.append("end")
+
+    def setUp(self) -> None:
+        self.env = Env()
+
+    def tearDown(self) -> None:
+        self.env.close()
+
+    def test_wait_hooks_bracket_each_model_call(self):
+        console = self.WaitConsole()
+        loop = AgentLoop(
+            self.env.cfg, FakeLLM([{"text": "完成"}]), self.env.session,
+            Approver(auto=True, console=SilentConsole()), console,
+        )
+        loop.run("你好")
+        self.assertEqual(console.events, ["begin", "end"])
+
+    def test_console_without_hook_is_untouched(self):
+        loop = AgentLoop(
+            self.env.cfg, FakeLLM([{"text": "完成"}]), self.env.session,
+            Approver(auto=True, console=SilentConsole()), SilentConsole(),
+        )
+        answer = loop.run("你好")  # 无 wait_begin/wait_end：getattr 兜底，不炸
+        self.assertIn("完成", answer)
+
+
 class ToolDiffHookTests(unittest.TestCase):
     """彩色 diff 视图（v0.9.0）：edit/write 的统一 diff 只走展示层。
 

@@ -282,6 +282,8 @@ stderr，命令必须 1>&2 重定向（否则拦而不报）——t029 同源教
 | v0.8.1 | 2026-12-17 | 品牌定稿与安装渠道：官方文案（标题 Agmind / Slogan "Agent mind for your codebase." / 读音词源 / 前身说明）落地 README 双版开篇；pyproject 元数据换装（英文 description，readme 指向 README.en.md——PyPI 页展示英文长描述，keywords 加 agmind）；安装段切 PyPI 正式渠道（pip/uv + 清华镜像，Git 直装降开发渠道）；roadmap B 阶段收官；测试数不变 470（纯品牌/文档版） |
 | v0.8.2 | 2026-12-17 | 稳定性修复 + 版本单一来源：状态栏几何哨兵三路兜底（每键哨兵重布/spinner 0.2s 心跳自愈/审批光标守卫——治终端窗口缩放后 DECSTBM 失步导致状态栏被挤出屏幕）+ pyproject dynamic 化（version 从 __version__ 取，发版两处制）；测试 470 → 475 |
 | v0.9.0 | 2026-12-17 | 可写子代理 + worktree 并行 + diff 着色视图（改名收官后首个大特性）：task 新增 write 角色与 parallel 数组（每任务一份 git worktree 副本、线程池并发、副本串建防 git 争锁）；新工具 merge_worktree（逐文件检查点合并、git diff 冲突判定对 autocrlf 鲁棒、冲突不自动 rebase、合并需用户确认）；非 git 工作区降级串行只读；edit/write 后彩色 diff 视图（+绿/-红/@@青，meta 仅进展示层零膨胀）与 \`\`\`diff 围栏着色；测试 475 → 509；雷达状态与隔离 8.5 → 9.0、终端交互 8.5 → 9.0 |
+| v0.10.0 | 2026-12-19 | 模型元数据（内置经典表 + config.model_meta 字段级覆盖 + 预算自适应 + /cost 计价 + /model status 溯源）+ OpenClaw 一键迁移（--import-openclaw：JSON5 容忍解析/双协议映射/env 探测/合并备份；--auth-choice 接收忽略；按公开文档口径实现待真实样例校验）；测试 509 → 543；雷达上下文路由 8.5 → 9.0 |
+| v0.10.1 | 2026-12-29 | 真机反馈四处修复：首字等待计时（请求发出到首个 token 间原地计时，治大上下文假死感）+ 宽字符安全擦行（转圈/摘要行按上一帧显示宽度补空格擦尾，治 CJK 叠印字）+ 空闲 resize 自愈（读键 250ms 超时做几何心跳，拖窗口后输入框与状态栏自愈，治「只有回车才恢复」）+ 粘贴多行不截断（Windows 探队判粘贴 / POSIX 括号粘贴模式，粘贴体回车一律换行，治多行内容在首换行处被提交）；测试 543 → 556 |
 
 ## 开发计划：模型厂商配置后续（OpenClaw 对标，2026-12-13 入档）
 

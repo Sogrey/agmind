@@ -5,29 +5,24 @@
 > 历史能力账与每版细节见 [docs/status.md](docs/status.md)；
 > 规划与打包待办见 [docs/roadmap.md](docs/roadmap.md)。
 
-## 一句话现状（2026-12-18 凌晨 · v0.9.0 已发：可写子代理 + worktree 并行 + diff 着色）
+## 一句话现状（2026-12-29 · v0.10.1 已发：真机反馈四处修复）
 
-零依赖命令行编程智能体。**v0.9.0 已发（2026-12-18 凌晨）**：main/dev/tag 推齐、
-CI 三 workflow 全绿（tests×2 + release）、PyPI 0.9.0 上线（uvx 真装验证通过）、
-GitHub Release 三件产物挂齐。内容：task 新增 write 角色（git worktree 隔离副本内
-改代码跑测试，沙箱不碰主工作区）与 parallel 数组（每任务一份副本、线程池并发），
-新工具 merge_worktree（逐文件检查点合并、git diff 冲突判定、冲突不自动 rebase、
-合并需用户审批）；edit_file / write_file 执行后终端即时彩色 diff（+绿/-红/@@青，
-meta 仅进展示层，模型上下文零膨胀），```diff 围栏同步着色。
-至此子代理四角色 explore/review/research/write 齐备，雷达状态与隔离、终端交互
-双双 8.5 → 9.0；八维中六维满 9+。
-**真机验证待办**：pip install -U agmind 后重点试 ① task(parallel=[...]) +
-merge_worktree 合并链路；② edit/write 后的彩色 diff 观感；③ v0.8.2 状态栏缩放
-自愈仍未回报。
-**近期发布线**：v0.8.1（品牌定稿）→ v0.8.2（状态栏几何哨兵 + dynamic 版本）→
-**v0.9.0（可写子代理 + worktree 并行 + diff 着色，已上线）**。
-命名史与发行基建战史见 roadmap；厂商后续演进见 roadmap「开发计划」。
+零依赖命令行编程智能体。**v0.10.1 已发（2026-12-29）**：main/dev/tag 推齐、
+CI 全绿、PyPI 0.10.1 上线、Release 产物挂齐（发布时核对）。
+内容为真机反馈四处修复：**首字等待计时**（请求发出到首 token 间原地计时，
+治大上下文假死感）、**宽字符安全擦行**（治 CJK 叠印字「思思考考」）、**空闲
+resize 自愈**（拖窗口后输入框与状态栏 0.25s 内自愈，不用敲回车）、**粘贴多行
+不截断**（Windows 探队判粘贴 / POSIX 括号粘贴模式）；测试 543 → 556，四项已在
+VS Code 终端真机复验通过。
+**近期发布线**：v0.9.0（可写子代理 + worktree 并行 + diff 着色）→ v0.10.0
+（模型元数据 + OpenClaw 迁移）→ **v0.10.1（真机反馈修复，已上线）**。
+radar 八维中七维 9.0+。
 
 ## 仓库与运行
 
 - 本地：`F:\AIWork\CursorAgent的任务编排\mini-agent`（**目录名未改**，内容与远端均已是 agmind；要不要连目录一起改名待用户定）
-- 远程：github.com/Sogrey/agmind（main 稳定 + dev 工作分支，tag 至 v0.9.0；旧 MiniAgent 地址 301 保留）
-- 质量基线：509 离线用例全绿；CI（GitHub Actions）main/dev 双绿
+- 远程：github.com/Sogrey/agmind（main 稳定 + dev 工作分支，tag 至 v0.10.0；旧 MiniAgent 地址 301 保留）
+- 质量基线：556 离线用例全绿；CI（GitHub Actions）main/dev 双绿
 - 语言：Python 3.10+，**零第三方依赖**（运行不需要，开发建议有 ruff、可选 mypy）
 - 跑测试：`python -X utf8 -m unittest discover -s tests`（Windows 下加 -X utf8 防编码抖动）
 - 跑起来：`python -m agmind -C <工作区>`；首次配置 `python -m agmind --init`
@@ -78,12 +73,12 @@ merge_worktree 合并链路；② edit/write 后的彩色 diff 观感；③ v0.8
 
 | 版本 | 内容 | 来源 |
 | --- | --- | --- |
-| v0.10.0（攒批中） | 模型元数据（内置经典表 + config.model_meta 覆盖 + 预算自适应 + /cost 计价 + status 溯源）+ OpenClaw 一键迁移（--import-openclaw：JSON5 解析/字段映射/env 探测/合并备份，--auth-choice 接收忽略）；测试 509 → 543，雷达上下文路由 8.5 → 9.0 | roadmap 模型元数据与 OpenClaw 待办双清（导入按公开文档口径，待真机样例校验） |
+| v0.10.1（已发） | 真机反馈四处修复：首字等待计时（wait_begin/wait_end，治大上下文假死感）+ 宽字符安全擦行（按上一帧宽度补空格擦尾，治 CJK 叠印字）+ 空闲 resize 自愈（读键 250ms 超时做几何心跳 + cli resize_hook）+ 粘贴多行不截断（Windows 探队 / POSIX 括号粘贴模式，连带修 POSIX 转义序列贪婪读）；测试 543 → 556 | VS Code 终端真机反馈四轮（2026-12-19/28），修复后复验通过 |
+| v0.10.0（已发） | 模型元数据（内置经典表 + config.model_meta 覆盖 + 预算自适应 + /cost 计价 + status 溯源）+ OpenClaw 一键迁移（--import-openclaw：JSON5 解析/字段映射/env 探测/合并备份，--auth-choice 接收忽略）；测试 509 → 543，雷达上下文路由 8.5 → 9.0 | roadmap 模型元数据与 OpenClaw 待办双清（导入按公开文档口径，待真机样例校验） |
 | v0.9.0（已发） | 可写子代理 + worktree 并行 + diff 着色视图：write 角色（副本沙箱内写/跑测试）+ parallel 数组（每任务一副本、线程池并发）+ merge_worktree（检查点合并、git diff 冲突判定不自动 rebase、需用户审批）+ edit/write 彩色 diff（meta 仅进展示层零膨胀）与 ```diff 围栏着色；测试 475 → 509，雷达状态隔离与终端交互双 8.5 → 9.0 | roadmap 二期定稿方案 + radar 终端交互失分点 |
 | v0.8.2 | 状态栏几何哨兵三路兑底（终端缩放 DECSTBM 失步自愈）+ pyproject 版本 dynamic 化（三处制→两处制）；测试 470 → 475 | 真机反馈（稳定性收官） |
-| v0.8.1 | 品牌定稿与安装渠道：Slogan/读音词源/前身说明进 README 双版；PyPI 页英文换装；安装段切 pip install agmind；纯文档版 | 品牌收官 |
-| v0.8.0 | 全量改名 agmind：发行名/仓库/模块/命令/数据目录五位一体；55 文件（git rename 保留历史），旧 ~/.mini-agent 只读回退；Trusted Publishing 双站重配；测试 470 全绿 | 品牌统一（三轮撞名战史后落定） |
-| v0.7.0 | 发行基建：发行名 codemist 定稿（三轮 norm 拦截后全量预检落定）+ 元数据 + 发版流水线五坑磨合成型；PyPI 首发上架 | PyPI B 阶段 |
+
+（更早版本见 docs/roadmap.md 里程碑表）
 
 **打磨期工作流**：真机用 → 发现别扭 → 截图反馈 → 修复 + 测试 → 单独一笔提交（本地）→
 攒若干笔或用户要求时发版、届时统一推送。v0.6.2-06 五版两天内完成，均为此模式。
@@ -163,6 +158,29 @@ merge_worktree 合并链路；② edit/write 后的彩色 diff 观感；③ v0.8
   定义之前——直跑该文件时其后两组用例（状态栏 / 编辑器钩子）整体漏跑且零提示
   （unittest discover 不受影响，CI 一直是绿的才没暴露）；已移回文件末尾。
   教训：往测试文件里插代码别顺手落在 if __name__ 块旁边，插完直跑一次全文件核对用例数
+- **粘贴体里的回车会截断消息（2026-12-28 真机）**：多行粘贴的回车被当「发送」，
+  JSON 粘到第一个换行就提交、只剩「……返回：{」。三条读键路径分别修：Windows
+  原始事件/msvcrt 看「回车后面是否还排着按键」（PeekConsoleInputW 探队头，只认
+  KeyDown，否则动鼠标会误判粘贴）——粘贴是整批进缓冲的，敲回车时队列必空；
+  POSIX 启用括号粘贴模式（\x1b[?2004h），200~/201~ 标记内回车一律换行。附带坑：
+  POSIX 转义序列解析原来是贪婪读满 8 字节，粘贴标记后面紧跟粘贴体，必须改成
+  前缀感知（能延伸才再读），否则会把粘贴体头几个字节吃掉。已知取舍：Windows
+  路径下粘贴末尾带换行会立即提交（内容完整，可接受）；粘超长文本中间任意停顿
+  后再按一次回车即发送
+- **\x1b[K 不清 CJK 宽字符（2026-12-19 真机）**：思考收尾后出现「✻ 思思考考
+  2.2s · 8 字字」——画面上每个双宽字都像叠了两遍，用户直觉是「清理行没清干净」。
+  `\r` + `\x1b[K` 原地重写时，VS Code/xterm.js 对宽字符的行尾擦除只认半边（EL 的
+  宽字符语义各家不一致），上一帧残字与新帧叠在一起。规矩：**凡是要原地重写的行
+  （转圈帧、思考摘要），一律 `\r` + 新内容 + 按上一帧 display_width 补空格擦尾，
+  不用 EL**（tui.Console._spin_frame/_spin_end）；另：思考正文里的裸 `\r` 会退回
+  行首盖字，流式写出前先剔（reasoning 的 verbose 路径）
+- **空闲时没有几何心跳（2026-12-19 真机）**：拖窗口改高度后，输入框以下（驻底状态栏
+  所在行）被裁掉，晃鼠标不恢复，只有回车（submit→重绘）才恢复——因为空闲等按键时
+  没有任何代码去看终端尺寸，且 conhost/VS Code 终端不会给 Python 送 SIGWINCH。
+  修法：读键等待带 250ms 超时（Windows 用 WaitForSingleObject，POSIX 用 select），
+  超时即 `editor._on_idle_tick` 比对 (rows, cols)；变了就 relayout + resize_hook
+  （cli 重设滚动区并重绘状态栏）+ redraw。别把 resize 处理只挂在 spinner 心跳上——
+  那只在模型回合里活着，用户空闲敲键盘时恰恰最需要
 - **git worktree 三坑（v0.9.0 开发实测）**：① 并发 `git worktree add` 会争 admin
   目录锁——建副本必须串行（并行段只跑子代理循环）；② Windows autocrlf 下工作区
   CRLF 与 `git show HEAD:` 取出的 LF 字节必不相等，冲突判定若拿原始字节比对会全线
@@ -173,20 +191,23 @@ merge_worktree 合并链路；② edit/write 后的彩色 diff 观感；③ v0.8
 
 ## 当前待办快照
 
-- **v0.10.0 开发完成、攒批中（2026-12-18）**：模型元数据 + OpenClaw 一键迁移双落地，
-  543 全绿，文档五件套已同步，六笔提交在本地 dev；未发版（用户未指定窗口，发版前需确认）
-- **OpenClaw 导入实现口径待校验**：按官方公开文档构造 fixture 验证，尚未见过真实
+- **v0.10.0 已发（2026-12-19 凌晨）**：模型元数据 + OpenClaw 迁移上线（CI 三绿、
+  PyPI 0.10.0、Release 三件产物、uvx 真装验证）；发版后补一笔 DEV-STATUS
+  口径升级（纯文档本地攒批随下版走）
+- **v0.10.1 已发（2026-12-29）**：真机反馈四处修复上线；四项已在 VS Code 终端复验通过
+- **真机验证窗口（剩余项，pip install -U agmind 即可）**：① v0.8.2 Ctrl+滚轮字体缩放
+  的模型回合内自愈（本批空闲路径已验，回合内 spinner 哨兵路径未单独回报）；
+② v0.9.0 task(parallel) + merge_worktree + 彩色 diff 观感；③ v0.10.0 /model status
+元数据行、预算自适应（小窗口模型）、/cost 计价、--import-openclaw 真实样例
+- **OpenClaw 导入实现口径待校验**：按官方公开文档构造 fixture，尚未见过真实
   openclaw.json；真机迁移后如遇字段不符，以报告提示为准修 openclaw.py
-- **v0.9.0 已发（2026-12-18 凌晨）**：可写子代理 + worktree 并行 + diff 着色上线
- （CI 三绿、PyPI 0.9.0、Release 三件产物、uvx 真装验证）；
- 真机验证建议：task(parallel=[...]) + merge_worktree 链路、edit/write 彩色 diff 观感
-- **v0.8.2 状态栏修复待真机验证**：用户 pip install -U agmind 后试 Ctrl+滚轮缩放/
-  窗口拖拽场景（预期 0.2s 内状态栏自愈），未回报结果
-- **PyPI 三包现状**：agmind（正统，0.9.0+）、codemist（v0.7.0 历史发行保留不再更新）、
-  miniagent（他人 Flask 包，无关联）
-- **下一步候选**：① 真机验证窗口（v0.8.2 状态栏 / v0.9.0 worktree+diff / v0.10.0
-  模型元数据与导入，可一波全验后再发 0.10.0）；② 本地工作区目录要不要改名
-  agmind 待用户定；③ 按真机反馈继续攒批
+- ~~2026-12-19 真机反馈批次~~（已随 v0.10.1 发版并复验通过，2026-12-29 结清）
+- **OpenClaw 导入实现口径待校验**：按官方公开文档构造 fixture，尚未见过真实
+  openclaw.json；真机迁移后如遇字段不符，以报告提示为准修 openclaw.py
+- **PyPI 三包现状**：agmind（正统，0.10.0+）、codemist（v0.7.0 历史发行保留不再
+  更新）、miniagent（他人 Flask 包，无关联）
+- **下一步候选**：① 按真机反馈继续攒批；② 本地工作区目录要不要改名 agmind
+  待用户定；③ roadmap 长尾（评测/工具新题、Scoop/Winget 分发缓做）
 
 ## 接手新对话的推荐开场
 
